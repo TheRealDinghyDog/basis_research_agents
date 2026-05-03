@@ -2,8 +2,8 @@
   "_description": "Pipeline theme bank and source configuration. You maintain this manually.",
   "_version": "2.0",
   "llm": {
-    "_doc": "Backend selection. Override at runtime with LLM_BACKEND env var or --backend CLI flag. fallback_backend is opt-in cross-backend fallback (null = no cross-backend fallback).",
-    "backend": "anthropic",
+    "_doc": "Backend selection. null means 'auto-detect: anthropic if ANTHROPIC_API_KEY is set, else ollama'. Override at runtime with LLM_BACKEND env or --backend CLI flag. fallback_backend is opt-in cross-backend fallback (null = none).",
+    "backend": null,
     "fallback_backend": null,
     "models": {
       "anthropic": {

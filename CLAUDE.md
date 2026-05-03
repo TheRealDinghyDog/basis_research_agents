@@ -95,8 +95,10 @@ Four backends are supported. Three of them (`anthropic`, `deepseek`, `omlx`) sha
 **Backend selection (highest precedence first)**:
 1. `--backend` CLI flag on `main.py run`
 2. `LLM_BACKEND` env var
-3. `config.json` → `llm.backend`
+3. `config.json` → `llm.backend` (ships as `null`, meaning "fall through")
 4. Legacy auto-detect: `anthropic` if `ANTHROPIC_API_KEY` is set, else `ollama`
+
+**Base-URL env overrides** beat `config.json` and `BACKEND_DEFAULTS`: `ANTHROPIC_BASE_URL`, `DEEPSEEK_BASE_URL`, `OMLX_BASE_URL`, `OLLAMA_BASE_URL` (or the conventional `OLLAMA_HOST`). Useful for staging endpoints, local proxies, or non-default oMLX/Ollama hosts.
 
 **Per-agent tier**: agents are tagged `heavy` or `light` in `AGENT_TIER`. Heavy agents call the heavy model and within-backend-fall-back to the light model on failure. Light agents go straight to the light model with no within-backend retry (it's already the cheap model). Per-agent token caps remain in `AGENT_MAX_TOKENS`.
 

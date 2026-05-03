@@ -143,25 +143,55 @@ class LLMClient:
                     if key and value and key not in os.environ:
                         os.environ[key] = value
 
+    # Per-backend env vars that override base_url at runtime. Applied on top
+    # of config.json. OLLAMA_HOST is the conventional name; OLLAMA_BASE_URL is
+    # accepted too for symmetry with the other backends.
+    _BASE_URL_ENV = {
+        "anthropic": ["ANTHROPIC_BASE_URL"],
+        "deepseek":  ["DEEPSEEK_BASE_URL"],
+        "omlx":      ["OMLX_BASE_URL"],
+        "ollama":    ["OLLAMA_BASE_URL", "OLLAMA_HOST"],
+    }
+
     def _build_backend_config(self) -> dict:
-        """Merge config.json llm.models overrides on top of BACKEND_DEFAULTS."""
+        """Resolve final per-backend config.
+
+        Precedence (high → low): env (<BACKEND>_BASE_URL etc.) > config.json
+        llm.models.<backend> > BACKEND_DEFAULTS.
+        """
         merged = {name: dict(cfg) for name, cfg in BACKEND_DEFAULTS.items()}
+
+        # Layer 1: config.json overrides
         try:
             from core.utils import load_config
             cfg = load_config()
         except Exception as e:
             logger.debug(f"config.json not loaded for llm overrides: {e}")
-            return merged
-        llm_cfg = cfg.get("llm", {})
-        for name, override in llm_cfg.get("models", {}).items():
+            cfg = {}
+        llm_cfg = cfg.get("llm") or {}
+        for name, override in (llm_cfg.get("models") or {}).items():
             if name not in merged:
                 logger.warning(f"config.json llm.models has unknown backend: {name}")
                 continue
             merged[name].update({k: v for k, v in override.items() if v is not None})
+
+        # Layer 2: env-var overrides for base_url (winning over config.json)
+        for backend, env_vars in self._BASE_URL_ENV.items():
+            for var in env_vars:
+                val = os.environ.get(var, "").strip()
+                if val:
+                    merged[backend]["base_url"] = val
+                    logger.debug(f"[{backend}] base_url overridden by {var}={val}")
+                    break
+
         return merged
 
     def _resolve_active_backend(self) -> str:
-        """Resolution order: LLM_BACKEND env → config.json llm.backend → legacy auto-detect."""
+        """Resolution order: LLM_BACKEND env → config.json llm.backend → legacy auto-detect.
+
+        config.json llm.backend = null (or absent) falls through to auto-detect,
+        preserving the documented 'leave ANTHROPIC_API_KEY blank for Ollama' path.
+        """
         env_choice = os.environ.get("LLM_BACKEND", "").strip().lower()
         if env_choice:
             if env_choice not in VALID_BACKENDS:
@@ -172,9 +202,10 @@ class LLMClient:
 
         try:
             from core.utils import load_config
-            cfg_choice = load_config().get("llm", {}).get("backend", "").strip().lower()
+            raw = load_config().get("llm", {}).get("backend")
         except Exception:
-            cfg_choice = ""
+            raw = None
+        cfg_choice = (raw or "").strip().lower() if isinstance(raw, str) else ""
         if cfg_choice:
             if cfg_choice not in VALID_BACKENDS:
                 raise ValueError(

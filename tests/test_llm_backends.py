@@ -19,12 +19,16 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Wipe LLM-related env so test runs don't see your shell config.
 for _v in ("LLM_BACKEND", "LLM_FALLBACK_BACKEND",
-           "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OMLX_API_KEY"):
+           "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OMLX_API_KEY",
+           "ANTHROPIC_BASE_URL", "DEEPSEEK_BASE_URL",
+           "OMLX_BASE_URL", "OLLAMA_BASE_URL", "OLLAMA_HOST"):
     os.environ.pop(_v, None)
 
 
 _LLM_ENV_KEYS = ("LLM_BACKEND", "LLM_FALLBACK_BACKEND",
-                 "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OMLX_API_KEY")
+                 "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OMLX_API_KEY",
+                 "ANTHROPIC_BASE_URL", "DEEPSEEK_BASE_URL",
+                 "OMLX_BASE_URL", "OLLAMA_BASE_URL", "OLLAMA_HOST")
 
 
 def _fresh_client(env: dict):
@@ -57,10 +61,22 @@ def test_resolution_order_env_wins_over_config():
 
 
 def test_resolution_legacy_auto_detect_anthropic():
-    """No env, ANTHROPIC_API_KEY present → anthropic. config.json default also says anthropic, so this is consistent."""
+    """No env, no config.json choice, ANTHROPIC_API_KEY present → anthropic."""
     llm, c = _fresh_client({"ANTHROPIC_API_KEY": "sk-test-fake"})
     assert c.active_backend() == "anthropic"
     print("✓ legacy auto-detect picks anthropic when key is set")
+
+
+def test_resolution_legacy_auto_detect_ollama_no_key():
+    """No env, no config.json choice, no ANTHROPIC_API_KEY → ollama (the documented
+    'leave ANTHROPIC_API_KEY blank for local-only mode' path). Regression test for
+    the bug where config.json shipped with backend='anthropic' and pre-empted this."""
+    llm, c = _fresh_client({})
+    assert c.active_backend() == "ollama", (
+        f"expected ollama (auto-detect with no key), got {c.active_backend()}. "
+        f"This usually means config.json is pinning a non-null backend."
+    )
+    print("✓ legacy auto-detect picks ollama when no Anthropic key is set")
 
 
 def test_invalid_backend_raises():
@@ -257,12 +273,53 @@ def test_active_backend_status_omlx_missing_key():
     print("✓ active_backend_status reports omlx not-ready when key missing")
 
 
+# ─── Test 7: Base-URL env overrides ────────────────────────────────────────
+
+def test_omlx_base_url_env_override():
+    """OMLX_BASE_URL in env wins over config.json / BACKEND_DEFAULTS."""
+    llm, c = _fresh_client({
+        "LLM_BACKEND":    "omlx",
+        "OMLX_BASE_URL":  "http://my-host:9000",
+        "OMLX_API_KEY":   "k",
+    })
+    assert c._backends["omlx"]["base_url"] == "http://my-host:9000", c._backends["omlx"]
+    print("✓ OMLX_BASE_URL env overrides default base_url")
+
+
+def test_ollama_host_env_override():
+    """OLLAMA_HOST (conventional) and OLLAMA_BASE_URL both work; HOST is honored
+    when only it is set."""
+    llm, c = _fresh_client({
+        "LLM_BACKEND": "ollama",
+        "OLLAMA_HOST": "http://remote-ollama:11434",
+    })
+    assert c._backends["ollama"]["base_url"] == "http://remote-ollama:11434", c._backends["ollama"]
+    print("✓ OLLAMA_HOST env overrides default Ollama base_url")
+
+
+def test_base_url_env_takes_precedence_over_anthropic_construction():
+    """End-to-end: with DEEPSEEK_BASE_URL set, the Anthropic SDK constructor
+    receives the env value, not the config.json default."""
+    llm, c = _fresh_client({
+        "LLM_BACKEND":       "deepseek",
+        "DEEPSEEK_API_KEY":  "k",
+        "DEEPSEEK_BASE_URL": "http://staging-deepseek:8443",
+    })
+    fake = MagicMock()
+    fake.messages.create.return_value = _fake_anthropic_response("x")
+    with patch("core.llm.Anthropic", return_value=fake) as ctor:
+        c.call("p", "s", "grounder")
+    assert ctor.call_args.kwargs["base_url"] == "http://staging-deepseek:8443"
+    print("✓ DEEPSEEK_BASE_URL env reaches the SDK constructor")
+
+
 # ─── Driver ────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     tests = [
         test_resolution_order_env_wins_over_config,
         test_resolution_legacy_auto_detect_anthropic,
+        test_resolution_legacy_auto_detect_ollama_no_key,
         test_invalid_backend_raises,
         test_fallback_equals_active_collapses_to_none,
         test_models_for_heavy_agent,
@@ -276,6 +333,9 @@ if __name__ == "__main__":
         test_cross_backend_fallback_when_configured,
         test_active_backend_status_anthropic,
         test_active_backend_status_omlx_missing_key,
+        test_omlx_base_url_env_override,
+        test_ollama_host_env_override,
+        test_base_url_env_takes_precedence_over_anthropic_construction,
     ]
     failed = 0
     for fn in tests:
